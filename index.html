@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GeoTrack Attendance</title>
+    
+    <!-- Tailwind CSS (Styling) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Firebase SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+
+    <!-- Excel & PDF Export Libraries -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.1/jspdf.plugin.autotable.min.js"></script>
+
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        
+        /* GPS Pulse Animation */
+        @keyframes pulse-ring {
+            0% { transform: scale(0.33); opacity: 1; }
+            80%, 100% { opacity: 0; }
+        }
+        .pulse-ring::before {
+            content: '';
+            position: absolute;
+            left: 0; top: 0; display: block; width: 100%; height: 100%;
+            background-color: rgba(59, 130, 246, 0.5);
+            border-radius: 50%;
+            animation: pulse-ring 1.25s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 h-screen flex flex-col overflow-hidden">
+
+    <!-- LOGIN SCREEN -->
+    <div id="login-screen" class="fixed inset-0 z-50 bg-white flex flex-col justify-center items-center p-6">
+        <div class="w-full max-w-sm text-center">
+            <div class="bg-blue-100 p-4 rounded-full inline-flex mb-6">
+                <i data-lucide="map-pin" class="w-10 h-10 text-blue-600"></i>
+            </div>
+            <h1 class="text-3xl font-bold text-gray-900 mb-2">GeoTrack</h1>
+            <p class="text-gray-500 mb-8">GPS-Locked Attendance System</p>
+            
+            <input type="text" id="username-input" placeholder="Enter your full name" 
+                   class="w-full px-4 py-3 rounded-xl border border-gray-200 bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4 text-lg">
+            
+            <button onclick="handleLogin()" 
+                    class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-xl shadow-lg transition transform active:scale-95">
+                Start Tracking
+            </button>
+        </div>
+    </div>
+
+    <!-- MAIN APP CONTENT -->
+    <div id="app-content" class="hidden flex-1 flex flex-col h-full max-w-md mx-auto w-full bg-white shadow-2xl relative">
+        
+        <!-- Header -->
+        <header class="bg-white border-b border-gray-100 p-4 flex justify-between items-center sticky top-0 z-10">
+            <div>
+                <h2 class="font-bold text-lg text-gray-800">Hi, <span id="display-name" class="text-blue-600">User</span></h2>
+                <p class="text-xs text-gray-400" id="current-date">Loading date...</p>
+            </div>
+            <button onclick="toggleSettings()" class="p-2 bg-gray-50 rounded-full hover:bg-gray-100">
+                <i data-lucide="settings" class="w-5 h-5 text-gray-600"></i>
+            </button>
+        </header>
+
+        <!-- Scrollable Area -->
+        <main class="flex-1 overflow-y-auto hide-scrollbar p-6 pb-24 relative">
+            
+            <!-- Big Blue Button Card -->
+            <div class="bg-gradient-to-br from-blue-600 to-blue-500 rounded-3xl p-6 text-white shadow-xl mb-8 relative overflow-hidden">
+                <div class="absolute top-0 right-0 -mr-4 -mt-4 w-24 h-24 bg-white opacity-10 rounded-full"></div>
+                
+                <div class="text-center py-4">
+                    <p class="text-blue-100 mb-2 font-medium">Tap below to mark attendance</p>
+                    
+                    <button onclick="markAttendance()" id="mark-btn"
+                            class="relative w-32 h-32 mx-auto bg-white rounded-full flex items-center justify-center shadow-lg transition transform active:scale-90">
+                        <div class="absolute inset-0 rounded-full pulse-ring hidden" id="gps-pulse"></div>
+                        <i data-lucide="fingerprint" class="w-16 h-16 text-blue-600 relative z-10"></i>
+                    </button>
+                    
+                    <p class="mt-4 text-lg font-bold" id="status-text">Not Checked In</p>
+                    <p class="text-xs text-blue-200 mt-1" id="location-status">Waiting for GPS...</p>
+                </div>
+            </div>
+
+            <!-- Dashboard Stats -->
+            <div class="grid grid-cols-2 gap-4 mb-8">
+                <div class="bg-green-50 p-4 rounded-2xl border border-green-100">
+                    <div class="flex items-center space-x-2 mb-2">
+                        <i data-lucide="check-circle-2" class="w-5 h-5 text-green-600"></i>
+                        <span class="text-sm font-semibold text-green-800">Present</span>
+                    </div>
+                    <p class="text-3xl font-bold text-gray-800" id="present-count">0</p>
+                </div>
+                <div class="bg-blue-50 p-4 rounded-2xl border border-blue-100">
+                    <div class="flex items-center space-x-2 mb-2">
+                        <i data-lucide="users" class="w-5 h-5 text-blue-600"></i>
+                        <span class="text-sm font-semibold text-blue-800">Total</span>
+                    </div>
+                    <p class="text-3xl font-bold text-gray-800" id="total-count">0</p>
+                </div>
+            </div>
+
+            <!-- History Section -->
+            <div class="mb-4 flex justify-between items-end">
+                <h3 class="font-bold text-gray-800 text-lg">Recent History</h3>
+                <div class="flex space-x-2">
+                    <button onclick="exportExcel()" class="bg-green-100 text-green-700 px-3 py-1 rounded-lg text-xs font-bold flex items-center hover:bg-green-200">
+                        <i data-lucide="sheet" class="w-3 h-3 mr-1"></i> Excel
+                    </button>
+                    <button onclick="exportPDF()" class="bg-red-100 text-red-700 px-3 py-1 rounded-lg text-xs font-bold flex items-center hover:bg-red-200">
+                        <i data-lucide="file-text" class="w-3 h-3 mr-1"></i> PDF
+                    </button>
+                </div>
+            </div>
+
+            <div id="history-list" class="space-y-3 pb-10">
+                <div class="text-center text-gray-400 py-4 text-sm">Loading records...</div>
+            </div>
+
+        </main>
+
+    </div>
+
+    <!-- SETTINGS MODAL (For Geofencing) -->
+    <div id="settings-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-60 flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl">
+            <h3 class="font-bold text-xl mb-4 text-gray-800">Office Settings</h3>
+            
+            <div class="mb-6 bg-gray-50 p-4 rounded-xl border border-gray-100">
+                <label class="block text-sm font-semibold text-gray-700 mb-2">📍 Office Location</label>
+                <p class="text-xs text-gray-500 mb-3">
+                    Current Coordinates:<br>
+                    <span id="office-coords" class="font-mono text-blue-600">Loading...</span>
+                </p>
+                <button onclick="setOfficeLocation()" class="w-full bg-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:bg-indigo-700 shadow-md">
+                    Set My Current Location as Office
+                </button>
+                <p class="text-xs text-gray-400 mt-2 leading-relaxed">
+                    *Note: You must click this once while you are physically at the office/school to set the "Safe Zone".
+                </p>
+            </div>
+
+            <button onclick="toggleSettings()" class="w-full border border-gray-200 bg-white py-3 rounded-xl text-gray-700 font-semibold hover:bg-gray-50">
+                Close
+            </button>
+        </div>
+    </div>
+
+    <!-- TOAST NOTIFICATION -->
+    <div id="toast" class="fixed bottom-10 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-xl transition-all duration-300 opacity-0 translate-y-10 z-50 flex items-center gap-2 min-w-max">
+        <span id="toast-icon"></span>
+        <span id="toast-message" class="text-sm font-medium">Notification</span>
+    </div>
+
+    <script>
+        // ==========================================
+        //  YOUR CONFIGURATION (Already Filled!)
+        // ==========================================
+        const firebaseConfig = {
+            apiKey: "AIzaSyDSvtfr8Da93gTup50qgq9h4ImQ4ztBrkg",
+            authDomain: "attendance-11359.firebaseapp.com",
+            projectId: "attendance-11359",
+            storageBucket: "attendance-11359.firebasestorage.app",
+            messagingSenderId: "746114883090",
+            appId: "1:746114883090:web:06aa0c08f908501f5cc2cb"
+        };
+        
+        const GEOFENCE_RADIUS_METERS = 100; // 100 Meter radius allowed
+
+        // ==========================================
+        //  APP LOGIC START
+        // ==========================================
+
+        // Initialize Firebase
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+
+        let currentUser = null;
+        let officeLocation = null;
+        let attendanceData = [];
+
+        // 1. Authentication Logic
+        function handleLogin() {
+            const name = document.getElementById('username-input').value.trim();
+            if (!name) return showToast('Please enter your name', 'error');
+            
+            localStorage.setItem('user_display_name', name);
+            
+            // Sign in anonymously
+            auth.signInAnonymously()
+                .catch((error) => {
+                    console.error("Auth Error:", error);
+                    showToast("Login Error: " + error.message, 'error');
+                });
+        }
+
+        // Listen for Login State
+        auth.onAuthStateChanged((user) => {
+            if (user) {
+                currentUser = user;
+                initApp();
+            }
+        });
+
+        // 2. Initialize App Interface
+        async function initApp() {
+            const savedName = localStorage.getItem('user_display_name') || 'User';
+            
+            document.getElementById('display-name').innerText = savedName;
+            document.getElementById('login-screen').classList.add('hidden');
+            document.getElementById('app-content').classList.remove('hidden');
+            
+            // Set Date
+            const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+            document.getElementById('current-date').innerText = new Date().toLocaleDateString('en-US', options);
+
+            // Load Office Location from DB
+            await loadOfficeLocation();
+            
+            // Start Listening for Attendance Records
+            listenToAttendance();
+
+            lucide.createIcons();
+        }
+
+        // 3. Geofence & GPS Logic
+        // Calculate distance between two lat/lng points
+        function getDistanceFromLatLonInM(lat1, lon1, lat2, lon2) {
+            const R = 6371000; // Radius of earth in meters
+            const dLat = deg2rad(lat2 - lat1);
+            const dLon = deg2rad(lon2 - lon1);
+            const a = 
+                Math.sin(dLat/2) * Math.sin(dLat/2) +
+                Math.cos(deg2rad(lat1)) * Math.cos(deg2rad(lat2)) * Math.sin(dLon/2) * Math.sin(dLon/2); 
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)); 
+            const d = R * c; 
+            return d;
+        }
+
+        function deg2rad(deg) { return deg * (Math.PI/180); }
+
+        async function loadOfficeLocation() {
+            // Using a 'settings' collection to store the master office location
+            const docRef = db.collection('settings').doc('office_location');
+            
+            try {
+                const doc = await docRef.get();
+                if (doc.exists) {
+                    officeLocation = doc.data();
+                    document.getElementById('office-coords').innerText = `${officeLocation.lat.toFixed(5)}, ${officeLocation.lng.toFixed(5)}`;
+                } else {
+                    document.getElementById('office-coords').innerText = "NOT SET (Click 'Set My Location')";
+                }
+            } catch (e) {
+                console.error("Error loading settings:", e);
+                document.getElementById('office-coords').innerText = "Error loading location.";
+            }
+        }
+
+        // Admin function to set the current location as the "Office"
+        function setOfficeLocation() {
+            showToast("Getting GPS...", "info");
+            
+            if (!navigator.geolocation) return showToast("GPS not supported", "error");
+
+            navigator.geolocation.getCurrentPosition(async (position) => {
+                const loc = {
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude
+                };
+                
+                // Save to Firestore
+                try {
+                    await db.collection('settings').doc('office_location').set(loc);
+                    officeLocation = loc;
+                    document.getElementById('office-coords').innerText = `${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`;
+                    showToast("New Office Location Saved!", "success");
+                    toggleSettings();
+                } catch (e) {
+                    showToast("Error saving location: " + e.message, "error");
+                }
+            }, (err) => {
+                showToast("GPS Error: " + err.message, "error");
+            }, { enableHighAccuracy: true });
+        }
+
+        // 4. Mark Attendance Logic
+        function markAttendance() {
+            // Check if office is set
+            if (!officeLocation) {
+                return showToast("⚠️ Ask Admin to set Office Location first!", "error");
+            }
+
+            const btn = document.getElementById('mark-btn');
+            const pulse = document.getElementById('gps-pulse');
+            const statusTxt = document.getElementById('status-text');
+            const locStatus = document.getElementById('location-status');
+
+            // UI Feedback
+            pulse.classList.remove('hidden');
+            locStatus.innerText = "Verifying Location...";
+            
+            if (!navigator.geolocation) {
+                pulse.classList.add('hidden');
+                return showToast("Geolocation not supported.", "error");
+            }
+
+            navigator.geolocation.getCurrentPosition(async (position) => {
+                const userLat = position.coords.latitude;
+                const userLng = position.coords.longitude;
+                
+                // Calculate distance
+                const distance = getDistanceFromLatLonInM(userLat, userLng, officeLocation.lat, officeLocation.lng);
+                
+                pulse.classList.add('hidden');
+
+                if (distance <= GEOFENCE_RADIUS_METERS) {
+                    // Success! Inside zone.
+                    await saveRecord(userLat, userLng);
+                    
+                    statusTxt.innerText = "Checked In ✅";
+                    statusTxt.className = "mt-4 text-lg font-bold text-green-100"; // Light text on blue bg
+                    locStatus.innerText = `Success! You are ${Math.round(distance)}m from center.`;
+                    showToast("Attendance Marked Successfully!", "success");
+                } else {
+                    // Failed! Outside zone.
+                    statusTxt.innerText = "Check In Failed ❌";
+                    statusTxt.className = "mt-4 text-lg font-bold text-red-200";
+                    locStatus.innerText = `Too far! You are ${Math.round(distance)}m away. (Max ${GEOFENCE_RADIUS_METERS}m)`;
+                    showToast("You are not at the office location.", "error");
+                }
+
+            }, (error) => {
+                pulse.classList.add('hidden');
+                locStatus.innerText = "GPS Error";
+                showToast("Unable to get location: " + error.message, "error");
+            }, { enableHighAccuracy: true });
+        }
+
+        async function saveRecord(lat, lng) {
+            const name = localStorage.getItem('user_display_name');
+            const record = {
+                name: name,
+                uid: currentUser.uid,
+                timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                dateStr: new Date().toLocaleDateString(),
+                timeStr: new Date().toLocaleTimeString(),
+                lat: lat,
+                lng: lng,
+                status: 'Present'
+            };
+
+            try {
+                await db.collection('attendance').add(record);
+            } catch (e) {
+                showToast("DB Error: " + e.message, "error");
+            }
+        }
+
+        // 5. History & Reports Logic
+        function listenToAttendance() {
+            const listContainer = document.getElementById('history-list');
+            
+            // Listen to 'attendance' collection, ordered by time
+            db.collection('attendance')
+              .orderBy('timestamp', 'desc')
+              .limit(50)
+              .onSnapshot((snapshot) => {
+                  listContainer.innerHTML = '';
+                  attendanceData = [];
+                  let count = 0;
+
+                  snapshot.forEach(doc => {
+                      const data = doc.data();
+                      count++;
+                      
+                      // Prepare data for export
+                      attendanceData.push({
+                          Name: data.name,
+                          Date: data.dateStr,
+                          Time: data.timeStr,
+                          Status: data.status,
+                          Location: `${data.lat.toFixed(4)}, ${data.lng.toFixed(4)}`
+                      });
+
+                      // Create HTML Item
+                      const item = document.createElement('div');
+                      item.className = 'bg-white border border-gray-100 p-4 rounded-xl flex justify-between items-center shadow-sm hover:shadow-md transition-shadow';
+                      item.innerHTML = `
+                        <div class="flex items-center space-x-3">
+                            <div class="bg-blue-100 p-2 rounded-full">
+                                <i data-lucide="user" class="w-4 h-4 text-blue-600"></i>
+                            </div>
+                            <div>
+                                <p class="font-bold text-gray-800 text-sm">${data.name}</p>
+                                <p class="text-xs text-gray-400">${data.dateStr}</p>
+                            </div>
+                        </div>
+                        <div class="text-right">
+                            <span class="bg-green-100 text-green-700 text-xs px-2 py-1 rounded-full font-bold">Present</span>
+                            <p class="text-xs text-gray-400 mt-1 font-mono">${data.timeStr}</p>
+                        </div>
+                      `;
+                      listContainer.appendChild(item);
+                  });
+
+                  document.getElementById('present-count').innerText = count;
+                  document.getElementById('total-count').innerText = count; // Just mirroring for demo
+                  
+                  if(count === 0) listContainer.innerHTML = '<div class="text-center text-gray-400 py-10">No records yet.</div>';
+                  
+                  // Re-render icons for new elements
+                  lucide.createIcons();
+              });
+        }
+
+        // 6. Export Functions
+        function exportExcel() {
+            if (attendanceData.length === 0) return showToast("No data to export", "error");
+            
+            const ws = XLSX.utils.json_to_sheet(attendanceData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "Attendance");
+            
+            XLSX.writeFile(wb, "Attendance_Report.xlsx");
+            showToast("Excel Downloaded!", "success");
+        }
+
+        function exportPDF() {
+            if (attendanceData.length === 0) return showToast("No data to export", "error");
+
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF();
+
+            doc.text("Attendance Report", 14, 20);
+            doc.setFontSize(10);
+            doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 28);
+
+            const tableColumn = ["Name", "Date", "Time", "Status", "Coordinates"];
+            const tableRows = attendanceData.map(row => [row.Name, row.Date, row.Time, row.Status, row.Location]);
+
+            doc.autoTable({
+                head: [tableColumn],
+                body: tableRows,
+                startY: 35,
+                theme: 'grid'
+            });
+
+            doc.save("Attendance_Report.pdf");
+            showToast("PDF Downloaded!", "success");
+        }
+
+        // 7. UI Utils
+        function toggleSettings() {
+            const modal = document.getElementById('settings-modal');
+            modal.classList.toggle('hidden');
+        }
+
+        function showToast(msg, type = 'info') {
+            const toast = document.getElementById('toast');
+            const text = document.getElementById('toast-message');
+            const icon = document.getElementById('toast-icon');
+
+            text.innerText = msg;
+            
+            if (type === 'success') {
+                icon.innerHTML = '<i data-lucide="check-circle" class="w-5 h-5 text-green-400"></i>';
+            } else if (type === 'error') {
+                icon.innerHTML = '<i data-lucide="alert-circle" class="w-5 h-5 text-red-400"></i>';
+            } else {
+                icon.innerHTML = '<i data-lucide="info" class="w-5 h-5 text-blue-400"></i>';
+            }
+            lucide.createIcons();
+
+            toast.classList.remove('opacity-0', 'translate-y-10');
+            
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-10');
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
+
+
